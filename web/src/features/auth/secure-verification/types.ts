@@ -25,6 +25,7 @@ export type VerificationMethod =
   | 'oauth'
   | 'session'
 export type SecurityProofScope =
+  | 'database.backup'
   | 'channel.key.read'
   | 'passkey.register'
   | 'passkey.delete'

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2 } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -33,10 +34,12 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
+import type { WechatOrder } from '../../hooks/use-payment'
 import { formatCurrency, getPaymentIcon } from '../../lib'
 import type { PaymentMethod } from '../../types'
 
 interface PaymentConfirmDialogProps {
+  wechatOrder?: WechatOrder | null
   open: boolean
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
@@ -50,6 +53,7 @@ interface PaymentConfirmDialogProps {
 }
 
 export function PaymentConfirmDialog({
+  wechatOrder,
   open,
   onOpenChange,
   onConfirm,
@@ -65,6 +69,36 @@ export function PaymentConfirmDialog({
   const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
   const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
+
+  if (wechatOrder) {
+    return (
+      <AlertDialog open={open} onOpenChange={onOpenChange}>
+        <AlertDialogContent className='sm:max-w-sm'>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('WeChat Pay')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('Scan QR Code')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className='flex flex-col items-center gap-3'>
+            <strong className='text-2xl'>
+              ¥{formatCurrency(wechatOrder.money)}
+            </strong>
+            <QRCodeSVG
+              value={wechatOrder.codeUrl}
+              size={220}
+              marginSize={4}
+              title={t('WeChat Pay')}
+            />
+            <span role='status' className='text-muted-foreground text-sm'>
+              {t('Payment has not been confirmed yet')}
+            </span>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('Close')}</AlertDialogCancel>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    )
+  }
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>

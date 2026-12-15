@@ -60,6 +60,8 @@ var accessTokenExemptRoutes = []string{
 
 	// Payment callbacks.
 	"POST /api/stripe/webhook",
+	"POST /api/alipay/notify",
+	"POST /api/wechatpay/notify",
 	"POST /api/creem/webhook",
 	"POST /api/waffo/webhook",
 	"POST /api/waffo-pancake/webhook/:env",

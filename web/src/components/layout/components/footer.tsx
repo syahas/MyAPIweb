@@ -38,6 +38,7 @@ interface FooterColumnProps {
 interface FooterProps {
   logo?: string
   name?: string
+  compact?: boolean
   columns?: FooterColumnProps[]
   copyright?: string
   className?: string
@@ -243,6 +244,22 @@ export function Footer(props: FooterProps) {
               <ProjectAttribution currentYear={currentYear} inline />
             </div>
           </div>
+        </div>
+      </footer>
+    )
+  }
+
+  if (props.compact) {
+    return (
+      <footer className={cn('border-border/60 border-t', props.className)}>
+        <div className='text-muted-foreground mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-5 text-xs sm:px-8 lg:px-10'>
+          <div className='flex flex-wrap items-center gap-x-3 gap-y-2'>
+            <Link to='/' className='text-foreground font-semibold'>
+              {displayName}
+            </Link>
+            <LegalLinks leadingSeparator />
+          </div>
+          <ProjectAttribution currentYear={currentYear} inline />
         </div>
       </footer>
     )

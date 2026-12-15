@@ -322,6 +322,29 @@ func TestAdminUserBindingProofDistinguishesBuiltInAndCustomBindings(t *testing.T
 	assert.JSONEq(t, "7", string(providerID))
 }
 
+func TestDatabaseBackupRequiresSingleUseRootProof(t *testing.T) {
+	if common.MainDatabaseType() != common.DatabaseTypeSQLite {
+		t.Skip("native server backups use dedicated test containers")
+	}
+	_, identity, _ := setupAdminUserTest(t)
+	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		t.Skip("native server backups use dedicated test containers")
+	}
+	request := func(role int, proof string) *httptest.ResponseRecorder {
+		return adminUserRequest(http.MethodPost, "/api/system-info/database-backup", "", proof, identity, role, nil, DownloadDatabaseBackup)
+	}
+	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeDatabaseBackup}, service.VerificationMethodPassword)
+	assert.Equal(t, http.StatusForbidden, request(common.RoleAdminUser, proof).Code)
+	assert.Equal(t, http.StatusForbidden, request(common.RoleRootUser, "").Code)
+	other := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeTwoFASetup}, service.VerificationMethodPassword)
+	assert.Equal(t, http.StatusForbidden, request(common.RoleRootUser, other).Code)
+	response := request(common.RoleRootUser, proof)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.True(t, strings.HasPrefix(response.Body.String(), "SQLite format 3"))
+	assert.Contains(t, response.Header().Get("Content-Disposition"), ".db")
+	assert.Equal(t, http.StatusForbidden, request(common.RoleRootUser, proof).Code)
+}
+
 func TestAdminUserVerificationPolicy(t *testing.T) {
 	t.Run("requires an administrator", func(t *testing.T) {
 		_, identity := setupSecurityEnrollmentTest(t)

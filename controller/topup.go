@@ -26,11 +26,22 @@ import (
 
 func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
+	enableEpayTopUp := isEpayTopUpEnabled()
+	enableAlipayTopUp := complianceConfirmed && alipayConfigured() && operation_setting.ContainsPayMethod(model.PaymentMethodAlipay)
+	wx := wechatConfig()
+	enableWechat := complianceConfirmed && operation_setting.ContainsPayMethod(model.PaymentMethodWechat) && wx.ready()
 
 	// 获取支付方式
 	payMethods := operation_setting.PayMethods
 	if !complianceConfirmed {
 		payMethods = []map[string]string{}
+	} else if !enableEpayTopUp || wx.appID != "" {
+		payMethods = lo.Filter(payMethods, func(method map[string]string, _ int) bool {
+			if method["type"] == model.PaymentMethodWechat && wx.appID != "" {
+				return enableWechat
+			}
+			return enableEpayTopUp || (enableAlipayTopUp && method["type"] == model.PaymentMethodAlipay)
+		})
 	}
 
 	// 如果启用了 Stripe 支付，添加到支付方法列表
@@ -99,7 +110,8 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	data := gin.H{
-		"enable_online_topup":              isEpayTopUpEnabled(),
+		"enable_online_topup":              enableEpayTopUp || enableAlipayTopUp || enableWechat,
+		"enable_epay_subscription":         enableEpayTopUp,
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
 		"enable_creem_topup":               isCreemTopUpEnabled(),
 		"enable_waffo_topup":               enableWaffo,
@@ -303,7 +315,9 @@ func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64) bool {
 	return false
 }
 
+// RequestEpay 处理钱包在线充值，选择收银台并创建本地待支付订单。
 func RequestEpay(c *gin.Context) {
+	// 读取前端提交的充值数量和支付方式，校验最低充值量及钱包可入账额度。
 	var req EpayRequest
 	err := c.ShouldBindJSON(&req)
 	if err != nil {
@@ -319,6 +333,7 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 
+	// 在服务端根据充值数量、用户分组和折扣重新计算实付金额。
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
@@ -330,59 +345,97 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 
+	// 只接受后台已配置的支付方式。
 	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
 		return
 	}
 
-	callBackAddress := service.GetCallbackAddress()
-	returnUrl, _ := url.Parse(paymentReturnPath("/usage-logs"))
-	notifyUrl, _ := url.Parse(callBackAddress + "/api/user/epay/notify")
+	// 生成本地订单和支付回调共用的商户订单号。
 	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
 	tradeNo = fmt.Sprintf("USR%dNO%s", id, tradeNo)
-	client := GetEpayClient()
-	if client == nil {
-		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
-		return
+	var uri string
+	var params map[string]string
+	provider := model.PaymentProviderEpay
+	money := strconv.FormatFloat(payMoney, 'f', 2, 64)
+	wx := wechatConfig()
+	if req.PaymentMethod == model.PaymentMethodWechat && wx.appID != "" {
+		// 微信直连配置不完整时拒绝下单，避免切换到其他收款渠道。
+		if !isPaymentComplianceConfirmed() || !wx.ready() {
+			paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
+			return
+		}
+		provider = model.PaymentProviderWechat
+		tradeNo = "WX" + common.GetRandomString(28)
+		payMoney, _ = strconv.ParseFloat(money, 64)
+		params, err = wx.prepay(c.Request.Context(), tradeNo, money, &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		})
+	} else if req.PaymentMethod == model.PaymentMethodAlipay && alipayAppID() != "" {
+		// 配置了支付宝直连应用时，用支付宝官方接口生成收银台表单。
+		if !alipayConfigured() || !isPaymentComplianceConfirmed() {
+			paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
+			return
+		}
+		provider = model.PaymentProviderAlipay
+		payMoney, _ = strconv.ParseFloat(money, 64)
+		uri, params, err = requestAlipayPagePay(tradeNo, money)
+	} else {
+		client := GetEpayClient()
+		if client == nil {
+			paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
+			return
+		}
+		// 浏览器支付完成后跳回用量记录页，易支付服务器通过 notifyUrl 通知到账。
+		returnUrl, _ := url.Parse(paymentReturnPath("/usage-logs"))
+		notifyUrl, _ := url.Parse(service.GetCallbackAddress() + "/api/user/epay/notify")
+		// 生成易支付收银台地址和签名表单参数，实付金额保留两位小数。
+		uri, params, err = client.Purchase(&epay.PurchaseArgs{
+			Type:           req.PaymentMethod,
+			ServiceTradeNo: tradeNo,
+			Name:           fmt.Sprintf("TUC%d", req.Amount),
+			Money:          money,
+			Device:         epay.PC,
+			NotifyUrl:      notifyUrl,
+			ReturnUrl:      returnUrl,
+		})
 	}
-	uri, params, err := client.Purchase(&epay.PurchaseArgs{
-		Type:           req.PaymentMethod,
-		ServiceTradeNo: tradeNo,
-		Name:           fmt.Sprintf("TUC%d", req.Amount),
-		Money:          strconv.FormatFloat(payMoney, 'f', 2, 64),
-		Device:         epay.PC,
-		NotifyUrl:      notifyUrl,
-		ReturnUrl:      returnUrl,
-	})
 	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Epay failed to start payment user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
+		logger.LogError(c.Request.Context(), common.LogText("Failed to start payment provider=%s user_id=%d trade_no=%s error=%q", provider, id, tradeNo, err.Error()))
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
+	// Token 展示模式下，前端传入的是 Token 数量，保存订单前换算成充值金额单位。
 	amount := req.Amount
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		dAmount := decimal.NewFromInt(int64(amount))
 		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 		amount = dAmount.Div(dQuotaPerUnit).IntPart()
 	}
+	// 保存待支付订单，分别记录充值数量和实付金额，供后续回调处理。
 	topUp := &model.TopUp{
 		UserId:          id,
 		Amount:          amount,
 		Money:           payMoney,
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
-		PaymentProvider: model.PaymentProviderEpay,
+		PaymentProvider: provider,
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
 	err = topUp.Insert()
 	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
+		logger.LogError(c.Request.Context(), common.LogText("Failed to create top-up order provider=%s user_id=%d trade_no=%s error=%q", provider, id, tradeNo, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
-	logger.LogInfo(c.Request.Context(), common.LogText("Epay top-up order created user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q params=%q", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, common.GetJsonString(params)))
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": params, "url": uri})
+	logger.LogInfo(c.Request.Context(), common.LogText("Top-up order created provider=%s user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f", provider, id, tradeNo, req.PaymentMethod, req.Amount, payMoney))
+	// 浏览器收到收银台地址和参数后，提交表单完成支付。
+	response := gin.H{"message": "success", "data": params, "url": uri}
+	if provider == model.PaymentProviderAlipay || provider == model.PaymentProviderWechat {
+		response["trade_no"] = tradeNo
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // tradeNo lock

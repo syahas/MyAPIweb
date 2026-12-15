@@ -17,13 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useEffectEvent } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   calculateAmount,
+  getUserBillingHistory,
   calculateStripeAmount,
   calculateWaffoAmount,
   calculateWaffoPancakeAmount,
@@ -31,13 +32,15 @@ import {
   requestStripePayment,
   isApiSuccess,
 } from '../api'
+import { PAYMENT_TYPES } from '../constants'
 import {
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
   submitPaymentForm,
 } from '../lib'
-import type { AmountRequest, AmountResponse } from '../types'
+import type { AmountRequest, AmountResponse, PaymentResponse } from '../types'
+import { rememberAlipayOrder } from './use-alipay-payment-status'
 
 // ============================================================================
 // Payment Hook
@@ -81,7 +84,82 @@ export async function requestPaymentAmount(
   return Number.parseFloat(response.data)
 }
 
+export type WechatOrder = {
+  tradeNo: string
+  codeUrl: string
+  money: string
+  expiresAt: number
+}
+
+export function useWechatPaymentStatus(
+  order: WechatOrder | null,
+  close: () => void,
+  refresh: () => Promise<void>
+) {
+  const finish = useEffectEvent((status: string) => {
+    close()
+    if (status === 'success') {
+      toast.success(i18next.t('Payment received'))
+      void refresh()
+    } else if (status === 'pending') {
+      toast.info(i18next.t('Payment has not been confirmed yet'))
+    } else {
+      toast.info(i18next.t('Payment was not completed'))
+    }
+  })
+  const tradeNo = order?.tradeNo
+  const expiresAt = order?.expiresAt
+  useEffect(() => {
+    if (!tradeNo || !expiresAt) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    let failures = 0
+    const check = async () => {
+      if (!active) return
+      if (document.visibilityState !== 'hidden') {
+        const result = await getUserBillingHistory(1, 10, tradeNo, {
+          skipErrorHandler: true,
+        }).catch(() => undefined)
+        if (!active) return
+        const item =
+          result?.success &&
+          result.data?.items.find(
+            (row) =>
+              row.trade_no === tradeNo &&
+              row.payment_method === PAYMENT_TYPES.WECHAT
+          )
+        if (item && item.status !== 'pending') {
+          active = false
+          clearTimeout(expiry)
+          finish(item.status)
+          return
+        }
+        failures = item ? 0 : failures + 1
+        if (failures === 3) {
+          toast.error(i18next.t('Could not check payment status'))
+        }
+      }
+      timer = setTimeout(check, 3000)
+    }
+    const expiry = setTimeout(
+      () => {
+        active = false
+        clearTimeout(timer)
+        finish('pending')
+      },
+      Math.max(0, expiresAt - Date.now())
+    )
+    timer = setTimeout(check, 2000)
+    return () => {
+      active = false
+      clearTimeout(timer)
+      clearTimeout(expiry)
+    }
+  }, [tradeNo, expiresAt])
+}
+
 export function usePayment() {
+  const [wechatOrder, setWechatOrder] = useState<WechatOrder | null>(null)
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -140,8 +218,27 @@ export function usePayment() {
 
         // Handle non-Stripe payment
         if (!isStripe && response.data) {
-          const url = (response as unknown as { url?: string }).url
+          const { url, trade_no: tradeNo } = response as PaymentResponse
+          const data = response.data as Record<string, unknown>
+          if (
+            paymentType === PAYMENT_TYPES.WECHAT &&
+            tradeNo &&
+            typeof data.code_url === 'string' &&
+            data.code_url.startsWith('weixin://wxpay/') &&
+            typeof data.money === 'string' &&
+            typeof data.expires_at === 'string' &&
+            Date.parse(data.expires_at) > Date.now()
+          ) {
+            setWechatOrder({
+              tradeNo,
+              codeUrl: data.code_url,
+              money: data.money,
+              expiresAt: Date.parse(data.expires_at),
+            })
+            return true
+          }
           if (url) {
+            if (tradeNo) rememberAlipayOrder(tradeNo)
             submitPaymentForm(url, response.data)
             toast.success(i18next.t('Redirecting to payment page...'))
             return true
@@ -160,6 +257,8 @@ export function usePayment() {
   )
 
   return {
+    wechatOrder,
+    setWechatOrder,
     amount,
     calculating,
     processing,

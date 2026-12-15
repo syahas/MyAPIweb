@@ -1,12 +1,19 @@
 package model
 
 import (
+	"os"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func insertUserForPaymentGuardTest(t *testing.T, id int, quota int) *User {
@@ -101,6 +108,120 @@ func TestRechargeWaffoPancake_RejectsMismatchedPaymentMethod(t *testing.T) {
 	require.NotNil(t, topUp)
 	assert.Equal(t, common.TopUpStatusPending, topUp.Status)
 	assert.Equal(t, 0, getUserQuotaForPaymentGuardTest(t, 101))
+}
+
+func TestRechargeDirectPaymentDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector = sqlite.Open(":memory:")
+			if dialect == "mysql" {
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			} else if dialect == "postgres" {
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "wechat_guard_test_"}})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			prev, kind := DB, common.MainDatabaseType()
+			DB = db
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			initCol()
+			t.Cleanup(func() { DB = prev; common.SetMainDatabaseType(kind); initCol(); assert.NoError(t, sqlDB.Close()) })
+			var version string
+			query := "SELECT version()"
+			if dialect == "sqlite" {
+				query = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(query).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+			require.NoError(t, db.AutoMigrate(&User{}, &TopUp{}))
+			user := &User{Username: "wx" + common.GetRandomString(12), Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(user).Error)
+			t.Cleanup(func() {
+				assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&TopUp{}).Error)
+				assert.NoError(t, db.Unscoped().Delete(user).Error)
+			})
+			trade := common.GetRandomString(20)
+			order := TopUp{UserId: user.Id, TradeNo: trade, PaymentProvider: PaymentProviderWechat, PaymentMethod: PaymentMethodWechat, Money: 9.99, Amount: 2, Status: common.TopUpStatusPending}
+			require.NoError(t, order.Insert())
+			_, err = RechargeAlipay(trade, decimal.New(999, -2), "")
+			require.ErrorIs(t, err, ErrPaymentMethodMismatch)
+			_, err = RechargeEpay(trade, PaymentMethodWechat, "")
+			require.ErrorIs(t, err, ErrPaymentMethodMismatch)
+			_, err = RechargeWechat(trade, 998, "")
+			require.Error(t, err)
+			assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, trade))
+			assert.Equal(t, user.Quota, getUserQuotaForPaymentGuardTest(t, user.Id))
+			for _, duplicate := range []bool{false, true} {
+				done, err := RechargeWechat(trade, 999, "")
+				require.NoError(t, err)
+				assert.Equal(t, duplicate, done)
+				assert.Equal(t, user.Quota+int(2*common.QuotaPerUnit), getUserQuotaForPaymentGuardTest(t, user.Id))
+			}
+			if dialect != "sqlite" {
+				sqlDB.SetMaxOpenConns(2)
+			}
+			aliTrade := common.GetRandomString(20)
+			insertTopUpForPaymentGuardTest(t, aliTrade, user.Id, PaymentProviderAlipay)
+			_, err = RechargeAlipay(aliTrade, decimal.New(998, -2), "")
+			require.Error(t, err)
+			assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, aliTrade))
+			// 模拟查单和回调从不同实例同时执行，绕过进程内锁验证数据库幂等性。
+			type result struct {
+				duplicate bool
+				err       error
+			}
+			results := make(chan result, 2)
+			for range 2 {
+				go func() {
+					duplicate, err := RechargeAlipay(aliTrade, decimal.New(999, -2), "")
+					results <- result{duplicate, err}
+				}()
+			}
+			first, second := <-results, <-results
+			require.NoError(t, first.err)
+			require.NoError(t, second.err)
+			assert.NotEqual(t, first.duplicate, second.duplicate)
+			assert.Equal(t, user.Quota+int(4*common.QuotaPerUnit), getUserQuotaForPaymentGuardTest(t, user.Id))
+		})
+	}
+}
+
+func TestRechargeAlipayValidatesProviderAndAmountAndCreditsOnce(t *testing.T) {
+	truncateTables(t)
+	const userID = 102
+	insertUserForPaymentGuardTest(t, userID, 0)
+	insertTopUpForPaymentGuardTest(t, "alipay-direct", userID, PaymentProviderAlipay)
+	insertTopUpForPaymentGuardTest(t, "alipay-via-epay", userID, PaymentProviderEpay)
+	expectedAmount := decimal.New(999, -2)
+
+	_, err := RechargeAlipay("alipay-via-epay", expectedAmount, "")
+	require.ErrorIs(t, err, ErrPaymentMethodMismatch)
+	_, err = RechargeEpay("alipay-direct", PaymentMethodAlipay, "")
+	require.ErrorIs(t, err, ErrPaymentMethodMismatch)
+	_, err = RechargeAlipay("alipay-direct", decimal.New(998, -2), "")
+	require.Error(t, err)
+	assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, "alipay-direct"))
+	assert.Zero(t, getUserQuotaForPaymentGuardTest(t, userID))
+
+	alreadyDone, err := RechargeAlipay("alipay-direct", expectedAmount, "")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	assert.Equal(t, common.TopUpStatusSuccess, getTopUpStatusForPaymentGuardTest(t, "alipay-direct"))
+	alreadyDone, err = RechargeAlipay("alipay-direct", expectedAmount, "")
+	require.NoError(t, err)
+	assert.True(t, alreadyDone)
+	assert.Equal(t, int(2*common.QuotaPerUnit), getUserQuotaForPaymentGuardTest(t, userID))
 }
 
 func TestUpdatePendingTopUpStatus_RejectsMismatchedPaymentProvider(t *testing.T) {

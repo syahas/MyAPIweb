@@ -25,6 +25,7 @@ import type {
   AffiliateTransferRequest,
   ApiResponse,
   TopupInfoResponse,
+  TopupStatus,
   RedemptionResponse,
   AmountResponse,
   PaymentResponse,
@@ -50,6 +51,13 @@ import type {
  */
 export function isApiSuccess(response: ApiResponse): boolean {
   return response.success === true || response.message === 'success'
+}
+
+export async function queryAlipayTopup(tradeNo: string) {
+  const res = await api.post<
+    ApiResponse<{ trade_no: string; status: TopupStatus }>
+  >('/api/user/alipay/query', { trade_no: tradeNo }, { skipErrorHandler: true })
+  return res.data
 }
 
 /**
@@ -205,7 +213,8 @@ export async function transferAffiliateQuota(
 export async function getUserBillingHistory(
   page: number,
   pageSize: number,
-  keyword?: string
+  keyword?: string,
+  options?: { skipErrorHandler?: boolean }
 ): Promise<ApiResponse<BillingHistoryResponse>> {
   const params = new URLSearchParams({
     p: page.toString(),
@@ -214,7 +223,10 @@ export async function getUserBillingHistory(
   if (keyword) {
     params.append('keyword', keyword)
   }
-  const res = await api.get(`/api/user/topup/self?${params.toString()}`)
+  const res = await api.get(
+    `/api/user/topup/self?${params.toString()}`,
+    options
+  )
   return res.data
 }
 

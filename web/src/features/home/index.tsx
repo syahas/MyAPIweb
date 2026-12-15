@@ -26,7 +26,8 @@ import { useTheme } from '@/context/theme-provider'
 import { isLikelyHtml } from '@/lib/content-format'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CTA, Features, Hero, HowItWorks, Stats } from './components'
+import { Features } from './components/sections/features'
+import { Hero } from './components/sections/hero'
 import { useHomePageContent } from './hooks'
 
 export function Home() {
@@ -122,12 +123,13 @@ export function Home() {
 
   return (
     <PublicLayout showMainContainer={false}>
-      <Hero isAuthenticated={isAuthenticated} />
-      <Stats />
-      <Features />
-      <HowItWorks />
-      <CTA isAuthenticated={isAuthenticated} />
-      <Footer />
+      <main className='relative bg-white pt-16 text-slate-950 [--home-accent:#214eea] before:pointer-events-none before:absolute before:inset-x-0 before:top-16 before:border-t before:border-slate-200 dark:bg-[#121722] dark:text-slate-100 dark:[--home-accent:#95b0ff] dark:before:border-slate-700/80'>
+        <div className='mx-auto max-w-7xl px-5 sm:px-8 lg:px-10'>
+          <Hero isAuthenticated={isAuthenticated} />
+          <Features />
+        </div>
+      </main>
+      <Footer compact className='bg-white dark:bg-[#121722]' />
     </PublicLayout>
   )
 }

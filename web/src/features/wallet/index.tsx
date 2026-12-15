@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
@@ -42,6 +43,8 @@ import {
   useWaffoPayment,
   useWaffoPancakePayment,
 } from './hooks'
+import { useAlipayPaymentStatus } from './hooks/use-alipay-payment-status'
+import { useWechatPaymentStatus } from './hooks/use-payment'
 import {
   getDefaultPaymentType,
   getMinTopupAmount,
@@ -57,6 +60,8 @@ import type {
 
 interface WalletProps {
   initialShowHistory?: boolean
+  paymentOrder?: string
+  onPaymentOrderResolved?: () => void
 }
 
 export function Wallet(props: WalletProps) {
@@ -92,6 +97,8 @@ export function Wallet(props: WalletProps) {
   }, [currency?.quotaDisplayType, currency?.usdExchangeRate])
   const {
     amount: paymentAmount,
+    wechatOrder,
+    setWechatOrder,
     calculating,
     processing,
     calculatePaymentAmount,
@@ -128,6 +135,13 @@ export function Wallet(props: WalletProps) {
   useEffect(() => {
     fetchUser()
   }, [fetchUser])
+
+  useWechatPaymentStatus(wechatOrder, () => setWechatOrder(null), fetchUser)
+  useAlipayPaymentStatus(
+    props.paymentOrder,
+    fetchUser,
+    props.onPaymentOrderResolved
+  )
 
   useEffect(() => {
     if (props.initialShowHistory) {
@@ -353,8 +367,15 @@ export function Wallet(props: WalletProps) {
       </SectionPageLayout>
 
       <PaymentConfirmDialog
-        open={confirmDialogOpen}
-        onOpenChange={setConfirmDialogOpen}
+        open={confirmDialogOpen || !!wechatOrder}
+        wechatOrder={wechatOrder}
+        onOpenChange={(open) => {
+          if (!open && wechatOrder) {
+            setWechatOrder(null)
+            toast.info(t('Payment has not been confirmed yet'))
+          }
+          setConfirmDialogOpen(open)
+        }}
         onConfirm={handlePaymentConfirm}
         topupAmount={topupAmount}
         paymentAmount={paymentAmount}
