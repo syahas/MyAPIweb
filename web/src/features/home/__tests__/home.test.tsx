@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -23,27 +23,9 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { Home } from '..'
 
 const state = vi.hoisted(() => ({
-  signedIn: false,
   content: '',
-  navigate: vi.fn(),
 }))
 
-vi.mock('@tanstack/react-router', () => ({
-  Link: ({
-    to,
-    search,
-    children,
-    ...props
-  }: PropsWithChildren<{ to: string; search?: Record<string, string> }>) => (
-    <a
-      {...props}
-      href={search ? to + '?' + new URLSearchParams(search).toString() : to}
-    >
-      {children}
-    </a>
-  ),
-  useNavigate: () => state.navigate,
-}))
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: String, i18n: { language: 'en' } }),
 }))
@@ -51,13 +33,12 @@ vi.mock('@/components/layout', () => ({
   PublicLayout: ({ children }: PropsWithChildren) => children,
 }))
 vi.mock('@/components/layout/components/footer', () => ({
-  Footer: () => <footer />,
+  Footer: ({ className }: { className?: string }) => (
+    <footer className={className} />
+  ),
 }))
 vi.mock('@/context/theme-provider', () => ({
   useTheme: () => ({ resolvedTheme: 'light' }),
-}))
-vi.mock('@/stores/auth-store', () => ({
-  useAuthStore: () => ({ auth: { user: state.signedIn ? { id: 1 } : null } }),
 }))
 vi.mock('../hooks', () => ({
   useHomePageContent: () => ({
@@ -71,63 +52,45 @@ vi.mock('@/components/rich-content', () => ({
 }))
 
 beforeEach(() => {
-  state.signedIn = false
   state.content = ''
-  state.navigate.mockReset()
 })
 
-it('presents the model workspace and its main destinations to visitors', () => {
+it('presents the deployment offer and its three services', () => {
   render(<Home />)
 
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-    'Choose the right model'
+    'On-premises AI agents'
   )
-  expect(screen.getByRole('link', { name: 'Get Started' })).toHaveAttribute(
-    'href',
-    '/sign-up'
-  )
-  expect(screen.getByRole('link', { name: 'Browse models' })).toHaveAttribute(
-    'href',
-    '/pricing'
-  )
-  expect(screen.getByRole('link', { name: /Playground/ })).toHaveAttribute(
-    'href',
-    '/playground'
-  )
-  expect(screen.getByRole('link', { name: /Usage Logs/ })).toHaveAttribute(
-    'href',
-    '/usage-logs'
-  )
-  expect(screen.queryByText(/API Gateway/i)).not.toBeInTheDocument()
+  for (const service of [
+    'Agent deployment',
+    'Knowledge base customization',
+    'Database customization',
+  ]) {
+    expect(screen.getByRole('heading', { name: service })).toBeVisible()
+  }
 })
 
-it('submits a trimmed model search and links directly to provider searches', () => {
+it('links visitors to the intranet deployment example', () => {
   render(<Home />)
 
-  fireEvent.change(screen.getByRole('searchbox', { name: 'Search models' }), {
-    target: { value: '  GPT-4  ' },
+  const link = screen.getByRole('link', { name: 'View deployment example' })
+  const example = screen.getByRole('region', {
+    name: 'Intranet knowledge assistant',
   })
-  fireEvent.submit(screen.getByRole('search', { name: 'Search models' }))
-  expect(state.navigate).toHaveBeenCalledWith({
-    to: '/pricing',
-    search: { search: 'GPT-4' },
-  })
-  expect(screen.getByRole('link', { name: 'DeepSeek' })).toHaveAttribute(
-    'href',
-    '/pricing?search=DeepSeek'
-  )
+  expect(link).toHaveAttribute('href', `#${example.id}`)
+  expect(example).toHaveTextContent('Answer within permissions')
 })
 
-it('links signed-in users to the dashboard', () => {
-  state.signedIn = true
+it('continues the deployment section background through the footer', () => {
   render(<Home />)
-  expect(screen.getByRole('link', { name: 'Go to Dashboard' })).toHaveAttribute(
-    'href',
-    '/dashboard'
+
+  const example = screen.getByRole('region', {
+    name: 'Intranet knowledge assistant',
+  })
+  const background = [...example.classList].find((name) =>
+    name.startsWith('bg-')
   )
-  expect(
-    screen.queryByRole('link', { name: 'Get Started' })
-  ).not.toBeInTheDocument()
+  expect(screen.getByRole('contentinfo')).toHaveClass(background ?? '')
 })
 
 it('preserves the administrator-configured homepage', () => {
@@ -135,6 +98,6 @@ it('preserves the administrator-configured homepage', () => {
   render(<Home />)
   expect(screen.getByText(state.content)).toBeInTheDocument()
   expect(
-    screen.queryByRole('link', { name: 'Browse models' })
+    screen.queryByRole('link', { name: 'View deployment example' })
   ).not.toBeInTheDocument()
 })

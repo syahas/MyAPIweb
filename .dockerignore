@@ -1,5 +1,8 @@
 .github
 .git
+.env
+.local-secrets/
+**/*_cert.zip
 *.md
 .vscode
 .gitignore
@@ -10,3 +13,8 @@ docs
 /web/node_modules
 /web/dist
 !THIRD-PARTY-LICENSES.md
+
+# Deployment credentials and local build exports.
+/payment.env
+/payment-certs/
+/output/

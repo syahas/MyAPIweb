@@ -24,9 +24,8 @@ import { Footer } from '@/components/layout/components/footer'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
 import { isLikelyHtml } from '@/lib/content-format'
-import { useAuthStore } from '@/stores/auth-store'
 
-import { Features } from './components/sections/features'
+import { DeploymentExample } from './components/sections/features'
 import { Hero } from './components/sections/hero'
 import { useHomePageContent } from './hooks'
 
@@ -34,8 +33,6 @@ export function Home() {
   const { i18n, t } = useTranslation()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const { resolvedTheme } = useTheme()
-  const { auth } = useAuthStore()
-  const isAuthenticated = !!auth.user
   const { content, isLoaded, isUrl } = useHomePageContent()
 
   const syncIframePreferences = useCallback(() => {
@@ -122,14 +119,24 @@ export function Home() {
   }
 
   return (
-    <PublicLayout showMainContainer={false}>
-      <main className='relative bg-white pt-16 text-slate-950 [--home-accent:#214eea] before:pointer-events-none before:absolute before:inset-x-0 before:top-16 before:border-t before:border-slate-200 dark:bg-[#121722] dark:text-slate-100 dark:[--home-accent:#95b0ff] dark:before:border-slate-700/80'>
-        <div className='mx-auto max-w-7xl px-5 sm:px-8 lg:px-10'>
-          <Hero isAuthenticated={isAuthenticated} />
-          <Features />
-        </div>
+    <PublicLayout
+      showMainContainer={false}
+      logo={
+        <img
+          src='/jingyang-jy-logo.png'
+          alt=''
+          className='size-full object-contain'
+        />
+      }
+    >
+      <main className='bg-[#f5f7fb] pt-[4.5rem] text-[#142444] [--home-accent:#2855d9] dark:bg-[#121722] dark:text-slate-100 dark:[--home-accent:#a1b6ff]'>
+        <Hero />
+        <DeploymentExample />
       </main>
-      <Footer compact className='bg-white dark:bg-[#121722]' />
+      <Footer
+        compact
+        className='border-white/15 bg-[#102344] [--footer-attribution-opacity:1] [--foreground:#f1f5f9] [--muted-foreground:#cbd5e1]'
+      />
     </PublicLayout>
   )
 }
